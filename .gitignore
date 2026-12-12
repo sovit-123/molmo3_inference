@@ -41,3 +41,6 @@ flagged/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Input and output files
+output/

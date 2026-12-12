@@ -22,6 +22,5 @@ torchcodec==1.0.0            # image decoder Transformers tries first (falls bac
 bitsandbytes==0.50.2         # 4-bit quantization only; the model currently loads in bf16
 av==19.0.2                   # video input only
 
-# Not installed in py313exp yet. Uncomment when you start the Gradio app and
-# pin the version you install.
-# gradio
+# Gradio image-segmentation interface
+gradio==6.33.0
