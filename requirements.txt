@@ -1,0 +1,27 @@
+# Python 3.13 (the `py313exp` conda environment).
+# Versions are pinned to what is installed in that environment. Only direct
+# dependencies are listed; pip resolves everything else (CUDA wheels, etc.).
+
+# torch and torchvision are the CUDA 13.4 builds, which are hosted on the
+# PyTorch wheel index rather than PyPI.
+--extra-index-url https://download.pytorch.org/whl/cu134
+
+# Imported by run_seg.py / utils.py
+transformers==5.27.0
+torch==2.15.0+cu134
+numpy==2.5.5
+pillow==13.0.0
+matplotlib==3.11.2
+
+# Not imported by the project, but used by the model pipeline
+accelerate==1.16.0           # device_map="auto" in load_model()
+torchvision==0.29.2+cu134    # image processing in Transformers
+torchcodec==1.0.0            # image decoder Transformers tries first (falls back to torchvision)
+
+# Installed in py313exp, but optional for the current code
+bitsandbytes==0.50.2         # 4-bit quantization only; the model currently loads in bf16
+av==19.0.2                   # video input only
+
+# Not installed in py313exp yet. Uncomment when you start the Gradio app and
+# pin the version you install.
+# gradio

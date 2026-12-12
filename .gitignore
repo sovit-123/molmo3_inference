@@ -1,0 +1,42 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+
+# Tool caches
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Model weights (downloaded from the Hugging Face Hub at runtime, too large for Git)
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Gradio: user uploads saved by flagging
+flagged/
+
+# Editors and OS files
+.idea/
+.DS_Store
+Thumbs.db

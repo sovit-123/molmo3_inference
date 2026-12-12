@@ -1,0 +1,290 @@
+"""Shared model loading, generation, JSON output, and annotation helpers."""
+
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+from transformers import AutoModelForImageTextToText, AutoProcessor
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parent
+MODEL_ID = "allenai/Molmo3-4B"
+OUTPUTS_DIR = ROOT / "outputs"
+
+# A diverse 20-color palette (one distinct color per object category) used when
+# overlaying segmentation masks on top of the source image.
+PALETTE_20 = [
+    (230, 25, 75),    # red
+    (60, 180, 75),    # green
+    (255, 225, 25),   # yellow
+    (0, 130, 200),    # blue
+    (245, 130, 48),   # orange
+    (145, 30, 180),   # purple
+    (70, 240, 240),   # cyan
+    (240, 50, 230),   # magenta
+    (210, 245, 60),   # lime
+    (250, 190, 190),  # pink
+    (0, 128, 128),    # teal
+    (230, 190, 255),  # lavender
+    (170, 110, 40),   # brown
+    (255, 250, 200),  # beige
+    (128, 0, 0),      # maroon
+    (170, 255, 195),  # mint
+    (128, 128, 0),    # olive
+    (255, 215, 180),  # apricot
+    (0, 0, 128),      # navy
+    (128, 128, 128),  # grey
+]
+
+
+def load_model():
+    """Load Molmo3-4B in 4-bit, using the working configuration from pointing.py."""
+    if not torch.cuda.is_available():
+        raise RuntimeError("These examples require a CUDA GPU.")
+
+    processor = AutoProcessor.from_pretrained(
+        MODEL_ID, 
+        trust_remote_code=True, 
+        revision="820a65da1a4174c20f04a7dbbea1c6ccccd8451a"
+    )
+    model = AutoModelForImageTextToText.from_pretrained(
+        MODEL_ID,
+        trust_remote_code=True,
+        dtype=torch.bfloat16,
+        device_map="auto",
+        max_memory={0: "6GiB", "cpu": "12GiB"},  # cap GPU use, allow CPU spill
+        revision="820a65da1a4174c20f04a7dbbea1c6ccccd8451a"
+    ).eval()
+    return processor, model
+
+
+def generate(
+    model, 
+    processor, 
+    messages, 
+    max_new_tokens=512
+):
+    """Run one chat and decode the answer, including its points and masks."""
+    inputs = processor.apply_chat_template(
+        messages, 
+        add_generation_prompt=True,
+        tokenize=True,
+        return_dict=True,
+        return_tensors="pt",
+        processor_kwargs={"return_metadata": True}
+    ).to(model.device)
+
+    video_metadata = inputs.pop("video_metadata", None)
+
+    out = model.generate(
+        **inputs, 
+        max_new_tokens=max_new_tokens, 
+        do_sample=False,
+        return_dict_in_generate=True
+    )
+
+    ids = out.sequences[:, inputs["input_ids"].shape[1]:]
+
+    if video_metadata:
+        sizes = [(video.height, video.width) for video in video_metadata]
+    else:
+        sizes = [(part["image"].height, part["image"].width) for message in messages
+                 if isinstance(message["content"], list)
+                 for part in message["content"] if part["type"] == "image"]
+    elements = processor.post_process_grounding(
+        ids, out.grounding, inputs, target_sizes=[sizes], video_metadata=video_metadata)[0]
+    reply = processor.parse_response(ids[0], prefix=inputs["input_ids"][0], grounding=out.grounding[0])
+    return processor.decode(ids[0], skip_special_tokens=True), elements, reply
+
+
+def category_color(category):
+    """Return a stable palette color for a category name.
+
+    The same category always maps to the same color across images so masks can
+    be compared between runs.
+    """
+    if category is None:
+        category = "object"
+    # Stable, Python-independent hash so colors do not change between runs.
+    digest = 0
+    for ch in str(category).strip().lower():
+        digest = (digest * 131 + ord(ch)) & 0xFFFFFFFF
+    return PALETTE_20[digest % len(PALETTE_20)]
+
+
+def _boundary(mask):
+    """Return a boolean mask of the outline of a boolean mask."""
+    edge = np.zeros_like(mask)
+    edge[1:, :] |= mask[1:, :] & ~mask[:-1, :]
+    edge[:-1, :] |= mask[:-1, :] & ~mask[1:, :]
+    edge[:, 1:] |= mask[:, 1:] & ~mask[:, :-1]
+    edge[:, :-1] |= mask[:, :-1] & ~mask[:, 1:]
+    return edge
+
+
+def overlay_masks(image, masks, categories=None, alpha=0.5, outline=True,
+                  draw_labels=True):
+    """Overlay one or more binary masks on an image using the 20-color palette.
+
+    Args:
+        image: PIL Image (RGB) or HxWx3 numpy array to draw on top of.
+        masks: Iterable of boolean/0-1 masks, each shaped [H, W]. They are
+            resized to the image size if needed.
+        categories: Optional list of category names, one per mask. Each unique
+            category gets a distinct color from ``PALETTE_20``.
+        alpha: Opacity of the colored fill (0-1).
+        outline: Draw a solid outline around each mask for readability.
+        draw_labels: Draw the category name near each mask.
+
+    Returns:
+        A new RGB PIL Image with the masks overlaid.
+    """
+    base = image.convert("RGB") if isinstance(image, Image.Image) else Image.fromarray(image)
+    base = base.convert("RGB")
+    arr = np.asarray(base).astype(np.float32)
+    h, w = arr.shape[:2]
+
+    if categories is None:
+        categories = [None] * len(masks)
+
+    label_positions = []
+    for i, mask in enumerate(masks):
+        m = np.asarray(mask, dtype=np.float32)
+        if m.shape != (h, w):
+            m = np.asarray(Image.fromarray(m.astype(np.uint8)).resize((w, h), Image.NEAREST))
+        m = m.astype(bool)
+        if not m.any():
+            continue
+
+        category = categories[i] if i < len(categories) else None
+        color = np.array(category_color(category), dtype=np.float32)
+
+        # Alpha-blend the solid color inside the mask.
+        m3 = m[..., None]
+        arr = np.where(m3, arr * (1 - alpha) + color * alpha, arr)
+
+        if outline:
+            edge = _boundary(m)
+            if edge.any():
+                arr[edge] = color
+
+        ys, xs = np.where(m)
+        label_positions.append((category, int(xs.mean()), int(ys.mean())))
+
+    out = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+    if draw_labels:
+        draw = ImageDraw.Draw(out)
+        try:
+            font = ImageFont.load_default(size=max(14, h // 45))
+        except TypeError:  # older Pillow: no size argument
+            font = ImageFont.load_default()
+        for category, cx, cy in label_positions:
+            if not category:
+                continue
+            text = str(category)
+            color = category_color(category)
+            bbox = draw.textbbox((0, 0), text, font=font)
+            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            tx = min(max(cx - tw // 2, 2), w - tw - 4)
+            ty = min(max(cy - th // 2, 2), h - th - 4)
+            draw.rectangle([tx - 2, ty - 2, tx + tw + 2, ty + th + 2], fill=(0, 0, 0))
+            draw.text((tx, ty), text, fill=color, font=font)
+
+    return out
+
+
+def overlay_segmentation(
+        image, 
+        elements, 
+        processor, 
+        alpha=0.5, 
+        outline=True,
+        draw_labels=True, 
+        show_mask=False
+):
+    """Overlay every mask in a Molmo ``answer["multi_modal"]`` list on an image.
+
+    Args:
+        image: The original PIL image.
+        elements: ``answer["multi_modal"]`` from :func:`generate`.
+        processor: The Molmo processor, used to decode RLE masks.
+        alpha, outline, draw_labels: Passed through to :func:`overlay_masks`.
+
+    Returns:
+        A new RGB PIL Image with all object categories overlaid.
+    """
+    masks = []
+    categories = []
+
+    final_mask = np.zeros((image.height, image.width), dtype=bool)  # Initialize final mask
+
+    for element in elements:
+        label = element.get("label")
+        for mask in element.get("masks") or []:
+            masks.append(mask)
+            final_mask += np.array(mask, dtype=bool)  # Update final mask with the current mask
+            categories.append(label)
+
+    # Visualize final mask if show_mask is True.
+    if show_mask:
+        import matplotlib.pyplot as plt
+        plt.imshow(final_mask, cmap='gray')
+        plt.title(f"Overlay of all masks up to label: {label}")
+        plt.axis('off')
+        plt.show()
+
+    if not masks:
+        return image.convert("RGB")
+
+    return overlay_masks(
+        image, 
+        masks, 
+        categories, 
+        alpha=alpha, 
+        outline=outline,
+        draw_labels=draw_labels
+    )
+
+
+def save_segmentation_overlay(
+    image, 
+    elements, 
+    processor, 
+    filename,
+    output_dir=None, 
+    alpha=0.5, 
+    outline=True,
+    draw_labels=True,
+    show_mask=False
+):
+    """Overlay segmentation masks and save to ``outputs/molmo3_seg_<filename>.png``.
+
+    Args:
+        image: The original PIL image.
+        elements: ``answer["multi_modal"]`` from :func:`generate`.
+        processor: The Molmo processor, used to decode RLE masks.
+        filename: Source image name (e.g. ``"coffee.jpg"``) or a path. Only the
+            stem is used, so ``coffee.jpg`` becomes ``molmo3_seg_coffee.png``.
+        output_dir: Where to save. Defaults to ``<project>/outputs``.
+        alpha, outline, draw_labels: Passed through to :func:`overlay_segmentation`.
+
+    Returns:
+        The ``pathlib.Path`` of the saved PNG.
+    """
+    output_dir = Path(output_dir) if output_dir else OUTPUTS_DIR
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    out = overlay_segmentation(
+        image, 
+        elements, 
+        processor, 
+        alpha=alpha,
+        outline=outline, 
+        draw_labels=draw_labels,
+        show_mask=show_mask
+    )
+
+    save_path = output_dir / f"molmo3_seg_{Path(filename).stem}.png"
+    out.save(save_path)
+    return save_path
