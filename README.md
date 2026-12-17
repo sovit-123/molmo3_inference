@@ -36,7 +36,20 @@ Enter a complete segmentation prompt, for example:
 - `Segment all the spoons.`
 - `Segment the chair on the left.`
 
-Click **Segment Image** to run inference. The application displays the overlay without saving each request to `outputs/`; use the image component's download control to save a result manually.
+Click **Segment Image** to run inference. Each completed request creates a folder under
+`outputs/` using the server's local timestamp, including microseconds.
+
+```text
+outputs/2026-12-16_14-32-05_123456/
+├── molmo3_seg_image.png
+├── molmo3_mask_image.png
+├── prompt.txt
+└── response.txt
+```
+
+The binary mask combines all detected instances in white on a black background.
+If the model returns no masks, the app saves the unchanged image as the overlay
+and an all-black mask. Files stay on disk until you delete them.
 
 The application runs locally by default and does not create a public Gradio share link.
 

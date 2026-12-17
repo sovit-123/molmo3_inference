@@ -194,6 +194,33 @@ def overlay_masks(image, masks, categories=None, alpha=0.5, outline=True,
     return out
 
 
+def _combine_masks(image, masks):
+    """Combine instance masks at the original image resolution."""
+    combined = np.zeros((image.height, image.width), dtype=bool)
+    for mask in masks:
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != combined.shape:
+            mask = np.asarray(Image.fromarray(mask).resize(image.size, Image.NEAREST))
+        combined |= mask
+    return combined
+
+
+def save_binary_mask(image, elements, filename, output_dir=None):
+    """Save all predicted instances as one grayscale PNG and return its path.
+
+    Pass the original PIL image, the elements returned by generate(), and the
+    source filename. Foreground is 255 and background is 0. No detections
+    produce an all-black mask.
+    """
+    masks = (mask for element in elements for mask in element.get("masks") or [])
+    combined = _combine_masks(image, masks)
+    output_dir = Path(output_dir) if output_dir else OUTPUTS_DIR
+    output_dir.mkdir(parents=True, exist_ok=True)
+    save_path = output_dir / f"molmo3_mask_{Path(filename).stem}.png"
+    Image.fromarray(combined.astype(np.uint8) * 255).save(save_path)
+    return save_path
+
+
 def overlay_segmentation(
         image, 
         elements, 
@@ -217,20 +244,17 @@ def overlay_segmentation(
     masks = []
     categories = []
 
-    final_mask = np.zeros((image.height, image.width), dtype=bool)  # Initialize final mask
-
     for element in elements:
         label = element.get("label")
         for mask in element.get("masks") or []:
             masks.append(mask)
-            final_mask += np.array(mask, dtype=bool)  # Update final mask with the current mask
             categories.append(label)
 
     # Visualize final mask if show_mask is True.
     if show_mask:
         import matplotlib.pyplot as plt
-        plt.imshow(final_mask, cmap='gray')
-        plt.title(f"Overlay of all masks up to label: {label}")
+        plt.imshow(_combine_masks(image, masks), cmap='gray', vmin=0, vmax=1)
+        plt.title("Combined binary mask")
         plt.axis('off')
         plt.show()
 

@@ -1,8 +1,10 @@
 """Gradio interface for image segmentation with Molmo 3."""
 
+from datetime import datetime
+
 import gradio as gr
 
-from utils import ROOT, generate, load_model, overlay_segmentation
+from utils import OUTPUTS_DIR, ROOT, generate, load_model, overlay_segmentation, save_binary_mask
 
 MAX_NEW_TOKENS = 128
 
@@ -16,7 +18,7 @@ def segment_image(
     processor,
     model,
 ):
-    """Run segmentation and return an annotated image plus the model response."""
+    """Save a timestamped run and return the overlay and model response."""
     if image is None:
         raise gr.Error("Please upload an image.")
 
@@ -51,7 +53,6 @@ def segment_image(
             "The model returned no segmentation masks. "
             "Try a different or more specific prompt."
         )
-        return image, answer
 
     overlay = overlay_segmentation(
         image,
@@ -62,6 +63,12 @@ def segment_image(
         draw_labels=draw_labels,
         show_mask=False,
     )
+    run_dir = OUTPUTS_DIR / datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+    run_dir.mkdir(parents=True, exist_ok=False)
+    overlay.save(run_dir / "molmo3_seg_image.png")
+    save_binary_mask(image, elements, "image", output_dir=run_dir)
+    (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+    (run_dir / "response.txt").write_text(answer, encoding="utf-8")
     return overlay, answer
 
 

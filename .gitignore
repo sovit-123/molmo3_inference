@@ -42,5 +42,28 @@ flagged/
 .DS_Store
 Thumbs.db
 
-# Input and output files
+# Ignore new input images, keeping the bundled examples
+/input/**/*.[jJ][pP][gG]
+/input/**/*.[jJ][pP][eE][gG]
+/input/**/*.[jJ][fF][iI][fF]
+/input/**/*.[pP][nN][gG]
+/input/**/*.[wW][eE][bB][pP]
+/input/**/*.[gG][iI][fF]
+/input/**/*.[bB][mM][pP]
+/input/**/*.[tT][iI][fF]
+/input/**/*.[tT][iI][fF][fF]
+/input/**/*.[aA][vV][iI][fF]
+/input/**/*.[hH][eE][iI][cC]
+/input/**/*.[hH][eE][iI][fF]
+/input/**/*.[sS][vV][gG]
+!/input/cat.jpg
+!/input/coffee.jpg
+!/input/fruit_1.jpg
+!/input/fruit_2_high_res.jpg
+!/input/living_room.jpg
+!/input/people_1.jpg
+!/input/robot_hand_1.png
+
+# Output files
 output/
+/outputs/
