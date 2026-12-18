@@ -33,7 +33,7 @@ PALETTE_20 = [
     (128, 128, 0),    # olive
     (255, 215, 180),  # apricot
     (0, 0, 128),      # navy
-    (128, 128, 128),  # grey
+    (255, 0, 43),  # saturated red
 ]
 
 
