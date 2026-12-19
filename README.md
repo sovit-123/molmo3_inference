@@ -1,14 +1,8 @@
-# Molmo 3 Image Segmentation
+# Molmo 3 Inference
 
-Image segmentation with `allenai/Molmo3-4B`, including a local Gradio interface for custom prompts and visualization options.
-
-## Features
-
-- Upload an image and enter a natural-language segmentation prompt.
-- Adjust mask opacity, outlines, and category labels.
-- View the segmentation overlay and raw model response.
-- Load the provided cat, coffee, and living-room images as examples.
-- Reuse one loaded model across requests.
+Run image segmentation and 2D pointing with [Molmo 3 4B](https://huggingface.co/allenai/Molmo3-4B)
+in a local Gradio app. Both tabs share one model and process one request at a time.
+Each tab has independent images, prompts, examples, and results.
 
 ## Setup
 
@@ -30,6 +24,8 @@ python app.py
 
 Gradio will print the local URL, normally `http://127.0.0.1:7860`. The first launch downloads the Molmo 3 checkpoint from the Hugging Face Hub, so model loading can take some time.
 
+### Segmentation
+
 Enter a complete segmentation prompt, for example:
 
 - `Segment the cat.`
@@ -50,6 +46,19 @@ outputs/2026-12-16_14-32-05_123456/
 The binary mask combines all detected instances in white on a black background.
 If the model returns no masks, the app saves the unchanged image as the overlay
 and an all-black mask. Files stay on disk until you delete them.
+
+### Pointing
+
+Choose **Pointing**, upload an image or select an example, and enter a prompt
+such as `Point to the spoon on the left.` or `Point to all the chairs.`
+Click **Point to Objects** to see the markers, coordinates, and raw response.
+Disable **Draw point labels** for markers alone.
+
+Each run creates its own timestamped folder under `outputs/` containing
+`molmo3_point_image.png`, `points.json`, `prompt.txt`, and `response.txt`.
+Each JSON record contains the marker ID, label, and original-image pixel
+coordinates (`x` from the left, `y` from the top). If no 2D points are returned,
+the app warns you and saves the unchanged image and an empty list.
 
 The application runs locally by default and does not create a public Gradio share link.
 
