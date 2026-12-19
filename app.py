@@ -1,30 +1,30 @@
-"""Gradio interface for image segmentation with Molmo 3."""
+"""Local Gradio interface for Molmo 3 image inference."""
 
+import json
 from datetime import datetime
 
 import gradio as gr
 
-from utils import OUTPUTS_DIR, ROOT, generate, load_model, overlay_segmentation, save_binary_mask
+from utils import (
+    OUTPUTS_DIR,
+    ROOT,
+    generate,
+    load_model,
+    overlay_points,
+    overlay_segmentation,
+    save_binary_mask,
+)
 
-MAX_NEW_TOKENS = 128
+MAX_NEW_TOKENS = 2048
 
 
-def segment_image(
-    image,
-    prompt,
-    alpha,
-    outline,
-    draw_labels,
-    processor,
-    model,
-):
-    """Save a timestamped run and return the overlay and model response."""
+def _infer_image(image, prompt, processor, model):
     if image is None:
         raise gr.Error("Please upload an image.")
 
     prompt = (prompt or "").strip()
     if not prompt:
-        raise gr.Error("Please enter a segmentation prompt.")
+        raise gr.Error("Please enter a prompt.")
 
     image = image.convert("RGB")
     messages = [
@@ -43,7 +43,29 @@ def segment_image(
         messages,
         max_new_tokens=MAX_NEW_TOKENS,
     )
+    return image, prompt, answer, elements
 
+
+def _save_run(prompt, answer, overlay, filename):
+    run_dir = OUTPUTS_DIR / datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+    run_dir.mkdir(parents=True, exist_ok=False)
+    overlay.save(run_dir / filename)
+    (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+    (run_dir / "response.txt").write_text(answer, encoding="utf-8")
+    return run_dir
+
+
+def segment_image(
+    image,
+    prompt,
+    alpha,
+    outline,
+    draw_labels,
+    processor,
+    model,
+):
+    """Save a timestamped run and return the overlay and model response."""
+    image, prompt, answer, elements = _infer_image(image, prompt, processor, model)
     has_masks = any(
         element.get("masks") is not None and len(element["masks"]) > 0
         for element in elements
@@ -63,19 +85,29 @@ def segment_image(
         draw_labels=draw_labels,
         show_mask=False,
     )
-    run_dir = OUTPUTS_DIR / datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
-    run_dir.mkdir(parents=True, exist_ok=False)
-    overlay.save(run_dir / "molmo3_seg_image.png")
+    run_dir = _save_run(prompt, answer, overlay, "molmo3_seg_image.png")
     save_binary_mask(image, elements, "image", output_dir=run_dir)
-    (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
-    (run_dir / "response.txt").write_text(answer, encoding="utf-8")
     return overlay, answer
+
+
+def point_image(image, prompt, draw_labels, processor, model):
+    """Save a point overlay and the corresponding original-image coordinates."""
+    image, prompt, answer, elements = _infer_image(image, prompt, processor, model)
+    overlay, points = overlay_points(image, elements, draw_labels=draw_labels)
+    if not points:
+        gr.Warning("No 2D points returned. Try a prompt such as 'Point to the cat.'")
+
+    run_dir = _save_run(prompt, answer, overlay, "molmo3_point_image.png")
+    (run_dir / "points.json").write_text(
+        json.dumps(points, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return overlay, points, answer
 
 
 def create_app(processor, model):
     """Build the Gradio app around an already loaded processor and model."""
 
-    def predict(image, prompt, alpha, outline, draw_labels):
+    def predict_segmentation(image, prompt, alpha, outline, draw_labels):
         return segment_image(
             image,
             prompt,
@@ -86,104 +118,143 @@ def create_app(processor, model):
             model,
         )
 
-    with gr.Blocks(title="Molmo 3 Image Segmentation") as demo:
+    def predict_points(image, prompt, draw_labels):
+        return point_image(image, prompt, draw_labels, processor, model)
+
+    with gr.Blocks(title="Molmo 3 Inference") as demo:
         gr.Markdown(
-            "# Molmo 3 Image Segmentation\n\n"
-            "Upload an image and describe what you want to segment using a "
-            "natural-language prompt. The app uses `allenai/Molmo3-4B` and "
-            "displays the predicted masks over the original image."
+            "# Molmo 3 Inference\n\n"
+            "Upload an image and enter a complete prompt for `allenai/Molmo3-4B`."
         )
 
-        with gr.Row():
-            with gr.Column():
-                image_input = gr.Image(
-                    label="Input image",
-                    type="pil",
-                )
-                prompt_input = gr.Textbox(
-                    label="Segmentation prompt",
-                    placeholder="For example: Segment the cat.",
-                    value="Segment the cat.",
-                    lines=2,
-                )
-
-                with gr.Accordion("Visualization options", open=False):
-                    alpha_input = gr.Slider(
-                        label="Mask opacity",
-                        minimum=0.0,
-                        maximum=1.0,
-                        step=0.05,
-                        value=0.5,
+        with gr.Tab("Segmentation"):
+            with gr.Row():
+                with gr.Column():
+                    image_input = gr.Image(
+                        label="Input image",
+                        type="pil",
                     )
-                    outline_input = gr.Checkbox(
-                        label="Draw mask outlines",
-                        value=True,
-                    )
-                    labels_input = gr.Checkbox(
-                        label="Draw category labels",
-                        value=True,
+                    prompt_input = gr.Textbox(
+                        label="Segmentation prompt",
+                        placeholder="For example: Segment the cat.",
+                        value="Segment the cat.",
+                        lines=2,
                     )
 
-                submit_button = gr.Button(
-                    "Segment Image",
-                    variant="primary",
-                )
+                    with gr.Accordion("Visualization options", open=False):
+                        alpha_input = gr.Slider(
+                            label="Mask opacity",
+                            minimum=0.0,
+                            maximum=1.0,
+                            step=0.05,
+                            value=0.5,
+                        )
+                        outline_input = gr.Checkbox(
+                            label="Draw mask outlines",
+                            value=True,
+                        )
+                        labels_input = gr.Checkbox(
+                            label="Draw category labels",
+                            value=True,
+                        )
 
-            with gr.Column():
-                image_output = gr.Image(
-                    label="Segmentation overlay",
-                    type="pil",
-                    interactive=False,
-                )
-                response_output = gr.Textbox(
-                    label="Raw model response",
-                    lines=4,
-                    interactive=False,
-                )
+                    submit_button = gr.Button(
+                        "Segment Image",
+                        variant="primary",
+                    )
 
-        inputs = [
-            image_input,
-            prompt_input,
-            alpha_input,
-            outline_input,
-            labels_input,
-        ]
-        outputs = [image_output, response_output]
+                with gr.Column():
+                    image_output = gr.Image(
+                        label="Segmentation overlay",
+                        type="pil",
+                        interactive=False,
+                    )
+                    response_output = gr.Textbox(
+                        label="Raw model response",
+                        lines=4,
+                        interactive=False,
+                    )
 
-        submit_button.click(
-            fn=predict,
-            inputs=inputs,
-            outputs=outputs,
-            concurrency_limit=1,
-        )
+            inputs = [
+                image_input,
+                prompt_input,
+                alpha_input,
+                outline_input,
+                labels_input,
+            ]
+            outputs = [image_output, response_output]
 
-        gr.Examples(
-            examples=[
-                [
-                    str(ROOT / "input" / "cat.jpg"),
-                    "Segment the cat.",
-                    0.5,
-                    True,
-                    True,
+            submit_button.click(
+                fn=predict_segmentation,
+                inputs=inputs,
+                outputs=outputs,
+                concurrency_id="molmo3",
+                concurrency_limit=1,
+            )
+
+            gr.Examples(
+                examples=[
+                    [
+                        str(ROOT / "input" / "cat.jpg"),
+                        "Segment the cat.",
+                        0.5,
+                        True,
+                        True,
+                    ],
+                    [
+                        str(ROOT / "input" / "coffee.jpg"),
+                        "Segment all the spoons.",
+                        0.5,
+                        True,
+                        True,
+                    ],
+                    [
+                        str(ROOT / "input" / "living_room.jpg"),
+                        "Segment the chairs and sofa.",
+                        0.5,
+                        True,
+                        True,
+                    ],
                 ],
-                [
-                    str(ROOT / "input" / "coffee.jpg"),
-                    "Segment all the spoons.",
-                    0.5,
-                    True,
-                    True,
+                inputs=inputs,
+                label="Example inputs (click to load, then click Segment Image)",
+            )
+
+        with gr.Tab("Pointing"):
+            with gr.Row():
+                with gr.Column():
+                    point_input = gr.Image(label="Input image", type="pil")
+                    point_prompt = gr.Textbox(
+                        label="Pointing prompt",
+                        value="Point to the cat.",
+                        lines=2,
+                    )
+                    point_labels = gr.Checkbox(label="Draw point labels", value=True)
+                    point_button = gr.Button("Point to Objects", variant="primary")
+
+                with gr.Column():
+                    point_output = gr.Image(label="Pointing overlay", interactive=False)
+                    coordinates = gr.JSON(label="Point coordinates (pixels)")
+                    point_response = gr.Textbox(
+                        label="Raw model response", lines=4, interactive=False
+                    )
+
+            point_button.click(
+                fn=predict_points,
+                inputs=[point_input, point_prompt, point_labels],
+                outputs=[point_output, coordinates, point_response],
+                concurrency_id="molmo3",
+                concurrency_limit=1,
+            )
+            gr.Examples(
+                examples=[
+                    [str(ROOT / "input" / "cat.jpg"), "Point to the cat."],
+                    [str(ROOT / "input" / "coffee.jpg"), "Point to the spoon on the left."],
+                    [str(ROOT / "input" / "living_room.jpg"), "Point to all the chairs."],
                 ],
-                [
-                    str(ROOT / "input" / "living_room.jpg"),
-                    "Segment the chairs and sofa.",
-                    0.5,
-                    True,
-                    True,
-                ],
-            ],
-            inputs=inputs,
-            label="Example inputs (click to load, then click Segment Image)",
-        )
+                inputs=[point_input, point_prompt],
+                label="Example inputs (click to load, then click Point to Objects)",
+            )
 
     return demo
 

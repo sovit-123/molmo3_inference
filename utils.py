@@ -112,6 +112,40 @@ def category_color(category):
     return PALETTE_20[digest % len(PALETTE_20)]
 
 
+def overlay_points(image, elements, draw_labels=True):
+    """Draw single-image 2D points and return JSON-ready pixel coordinates."""
+    overlay = image.convert("RGB")
+    draw = ImageDraw.Draw(overlay)
+    radius = max(5, min(image.size) // 80)
+    font = ImageFont.load_default(size=max(14, radius * 2))
+    records = []
+
+    for element in elements:
+        if element.get("type") != "points":
+            continue
+        label = element.get("label") or "object"
+        color = category_color(label)
+        # post_process_grounding already scales points to the original image.
+        for x, y in element["points"].tolist():
+            index = len(records) + 1
+            records.append({"id": index, "label": label, "x": x, "y": y})
+            draw.ellipse(
+                (x - radius, y - radius, x + radius, y + radius),
+                fill=color, outline="white", width=2,
+            )
+            if draw_labels:
+                text = f"{index}. {label}"
+                left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+                tx = x + radius + 4
+                if tx + right > image.width:
+                    tx = max(0, x - radius - right - 4)
+                ty = max(0, min(y - (top + bottom) / 2, image.height - bottom - 2))
+                draw.rectangle((tx + left, ty + top - 2, tx + right, ty + bottom + 2), fill="black")
+                draw.text((tx, ty), text, font=font, fill="white")
+
+    return overlay, records
+
+
 def _boundary(mask):
     """Return a boolean mask of the outline of a boolean mask."""
     edge = np.zeros_like(mask)
