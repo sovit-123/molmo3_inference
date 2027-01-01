@@ -12,8 +12,6 @@ The project requires a CUDA-capable GPU. The dependencies are pinned in `require
 pip install -r requirements.txt
 ```
 
-The current model loader in `utils.py` uses BF16 weights, automatic device mapping, up to 6 GiB of GPU memory, and CPU offload. Adjust these settings for your hardware if necessary.
-
 ## Launch the Gradio app
 
 From the project root, run:
@@ -22,7 +20,22 @@ From the project root, run:
 python app.py
 ```
 
-Gradio will print the local URL, normally `http://127.0.0.1:7860`. The first launch downloads the Molmo 3 checkpoint from the Hugging Face Hub, so model loading can take some time.
+Gradio will print the local URL, normally `http://127.0.0.1:7860`. The first inference
+loads Molmo 3 and downloads the checkpoint from Hugging Face if needed.
+
+### GPU memory
+
+Both tabs share the controls above them. Changes take effect on the next run.
+The app reuses the loaded model until the settings change.
+
+- **GPU memory for model weights (GiB)** defaults to 6 GiB. Adjust the budget in
+  0.5 GiB steps. Layers that don't fit use CPU memory. Leave some VRAM free for
+  processing images and generating responses.
+- **Load entire model on GPU** ignores the slider and puts all weights on GPU 0
+  without CPU offload. The checkbox is disabled if the GPU can't hold the BF16
+  weights alone (about 9.1 GiB). Inference needs additional VRAM.
+
+If you run out of GPU memory, uncheck full GPU loading, lower the slider and retry.
 
 ### Segmentation
 
@@ -69,5 +82,8 @@ The original image-segmentation CLI is also available:
 ```bash
 python run_seg.py --image_path input/living_room.jpg
 ```
+
+Use `--gpu_memory_gib 5.5` to change the weight budget or `--full_gpu` to disable
+CPU offload. The two options are mutually exclusive.
 
 Its prompt is currently defined in `run_seg.py`, and the resulting overlay is saved in `outputs/`.

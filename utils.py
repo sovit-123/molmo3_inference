@@ -9,6 +9,10 @@ import torch
 
 ROOT = Path(__file__).resolve().parent
 MODEL_ID = "allenai/Molmo3-4B"
+MODEL_REVISION = "820a65da1a4174c20f04a7dbbea1c6ccccd8451a"
+DEFAULT_GPU_GIB = 6
+# Parameter count from this revision's checkpoint, at two bytes per BF16 weight.
+BF16_WEIGHT_BYTES = 4_876_182_016 * 2
 OUTPUTS_DIR = ROOT / "outputs"
 
 # A diverse 20-color palette (one distinct color per object category) used when
@@ -37,23 +41,40 @@ PALETTE_20 = [
 ]
 
 
-def load_model():
-    """Load Molmo3-4B in 4-bit, using the working configuration from pointing.py."""
+def gpu_memory_bytes():
+    """Return the capacity of the CUDA device used for inference."""
     if not torch.cuda.is_available():
         raise RuntimeError("These examples require a CUDA GPU.")
+    return torch.cuda.get_device_properties(0).total_memory
+
+
+def load_model(gpu_memory_gib: float | None = DEFAULT_GPU_GIB):
+    """Load BF16 weights with a GPU budget, or put all weights on GPU 0 for None."""
+    capacity = gpu_memory_bytes()
+    if gpu_memory_gib is None:
+        if capacity < BF16_WEIGHT_BYTES:
+            raise ValueError(
+                f"GPU 0 has {capacity / 2**30:.1f} GiB. The BF16 weights alone need "
+                f"{BF16_WEIGHT_BYTES / 2**30:.1f} GiB. Use CPU offload instead."
+            )
+        placement = {"device_map": {"": 0}}
+    else:
+        if not 0 < gpu_memory_gib <= capacity / 2**30:
+            raise ValueError("GPU budget must be positive and fit in GPU 0's memory.")
+        placement = {
+            "device_map": "auto",
+            "max_memory": {0: int(gpu_memory_gib * 2**30), "cpu": "12GiB"},
+        }
 
     processor = AutoProcessor.from_pretrained(
-        MODEL_ID, 
-        trust_remote_code=True, 
-        revision="820a65da1a4174c20f04a7dbbea1c6ccccd8451a"
+        MODEL_ID, trust_remote_code=True, revision=MODEL_REVISION
     )
     model = AutoModelForImageTextToText.from_pretrained(
         MODEL_ID,
         trust_remote_code=True,
         dtype=torch.bfloat16,
-        device_map="auto",
-        max_memory={0: "6GiB", "cpu": "12GiB"},  # cap GPU use, allow CPU spill
-        revision="820a65da1a4174c20f04a7dbbea1c6ccccd8451a"
+        revision=MODEL_REVISION,
+        **placement,
     ).eval()
     return processor, model
 

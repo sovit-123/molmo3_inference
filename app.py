@@ -1,14 +1,19 @@
 """Local Gradio interface for Molmo 3 image inference."""
 
+import gc
 import json
 from datetime import datetime
 
 import gradio as gr
+import torch
 
 from utils import (
+    BF16_WEIGHT_BYTES,
+    DEFAULT_GPU_GIB,
     OUTPUTS_DIR,
     ROOT,
     generate,
+    gpu_memory_bytes,
     load_model,
     overlay_points,
     overlay_segmentation,
@@ -19,13 +24,6 @@ MAX_NEW_TOKENS = 2048
 
 
 def _infer_image(image, prompt, processor, model):
-    if image is None:
-        raise gr.Error("Please upload an image.")
-
-    prompt = (prompt or "").strip()
-    if not prompt:
-        raise gr.Error("Please enter a prompt.")
-
     image = image.convert("RGB")
     messages = [
         {
@@ -104,28 +102,86 @@ def point_image(image, prompt, draw_labels, processor, model):
     return overlay, points, answer
 
 
-def create_app(processor, model):
-    """Build the Gradio app around an already loaded processor and model."""
+def create_app():
+    """Share one lazily loaded model across both serialized inference events."""
+    capacity = gpu_memory_bytes()
+    capacity_gib = capacity / 2**30
+    max_gib = int(capacity_gib * 2) / 2
+    fits_on_gpu = capacity >= BF16_WEIGHT_BYTES
+    loaded = None
+    loaded_budget = None
 
-    def predict_segmentation(image, prompt, alpha, outline, draw_labels):
-        return segment_image(
-            image,
-            prompt,
-            alpha,
-            outline,
-            draw_labels,
-            processor,
-            model,
+    def predict(task, gpu_gib, full_gpu, image, prompt, *options):
+        nonlocal loaded, loaded_budget
+        if image is None:
+            raise gr.Error("Please upload an image.")
+        prompt = (prompt or "").strip()
+        if not prompt:
+            raise gr.Error("Please enter a prompt.")
+
+        budget = None if full_gpu else gpu_gib
+        if full_gpu and not fits_on_gpu:
+            raise gr.Error("The model won't fit on this GPU. Uncheck full GPU loading.")
+
+        try:
+            if loaded is None or budget != loaded_budget:
+                # Release old weights and Accelerate hooks, including after a failed run.
+                loaded = None
+                gc.collect()
+                torch.cuda.empty_cache()
+                placement = "entirely on GPU 0" if full_gpu else f"with a {budget:g} GiB GPU budget"
+                gr.Info(f"Loading Molmo 3 {placement}…")
+                loaded = load_model(budget)
+                loaded_budget = budget
+            return task(image, prompt, *options, *loaded)
+        except torch.cuda.OutOfMemoryError:
+            loaded = None
+        raise gr.Error(
+            "GPU memory ran out. Disable full GPU loading and lower the GPU budget."
         )
 
-    def predict_points(image, prompt, draw_labels):
-        return point_image(image, prompt, draw_labels, processor, model)
+    def predict_segmentation(image, prompt, alpha, outline, draw_labels, gpu_gib, full_gpu):
+        return predict(
+            segment_image, gpu_gib, full_gpu, image, prompt, alpha, outline, draw_labels
+        )
+
+    def predict_points(image, prompt, draw_labels, gpu_gib, full_gpu):
+        return predict(point_image, gpu_gib, full_gpu, image, prompt, draw_labels)
 
     with gr.Blocks(title="Molmo 3 Inference") as demo:
         gr.Markdown(
             "# Molmo 3 Inference\n\n"
             "Upload an image and enter a complete prompt for `allenai/Molmo3-4B`."
         )
+
+        with gr.Row():
+            gpu_limit = gr.Slider(
+                label="GPU memory for model weights (GiB)",
+                minimum=1,
+                maximum=max_gib,
+                step=0.5,
+                value=min(DEFAULT_GPU_GIB, max_gib),
+                interactive=True,
+                info="Remaining layers use CPU memory. Leave VRAM free for inference.",
+            )
+            full_gpu = gr.Checkbox(
+                label="Load entire model on GPU",
+                value=False,
+                interactive=fits_on_gpu,
+                info=(
+                    f"GPU 0 has {capacity_gib:.1f} GiB. "
+                    f"Requires {BF16_WEIGHT_BYTES / 2**30:.1f} GiB for weights "
+                    "plus extra memory for inference."
+                ),
+            )
+        full_gpu.change(
+            lambda enabled: gr.update(interactive=not enabled),
+            inputs=full_gpu,
+            outputs=gpu_limit,
+            queue=False,
+            api_visibility="private",
+        )
+        gr.Markdown("Both tabs use these settings. Changes reload the model on the next run.")
 
         with gr.Tab("Segmentation"):
             with gr.Row():
@@ -186,7 +242,7 @@ def create_app(processor, model):
 
             submit_button.click(
                 fn=predict_segmentation,
-                inputs=inputs,
+                inputs=[*inputs, gpu_limit, full_gpu],
                 outputs=outputs,
                 concurrency_id="molmo3",
                 concurrency_limit=1,
@@ -241,7 +297,7 @@ def create_app(processor, model):
 
             point_button.click(
                 fn=predict_points,
-                inputs=[point_input, point_prompt, point_labels],
+                inputs=[point_input, point_prompt, point_labels, gpu_limit, full_gpu],
                 outputs=[point_output, coordinates, point_response],
                 concurrency_id="molmo3",
                 concurrency_limit=1,
@@ -260,9 +316,8 @@ def create_app(processor, model):
 
 
 def main():
-    """Load Molmo once and launch the local Gradio server."""
-    processor, model = load_model()
-    demo = create_app(processor, model)
+    """Launch the local Gradio server."""
+    demo = create_app()
     demo.queue(default_concurrency_limit=1).launch(share=False)
 
 
