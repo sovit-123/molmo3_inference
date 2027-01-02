@@ -131,7 +131,7 @@ def create_app():
                 torch.cuda.empty_cache()
                 placement = "entirely on GPU 0" if full_gpu else f"with a {budget:g} GiB GPU budget"
                 gr.Info(f"Loading Molmo 3 {placement}…")
-                loaded = load_model(budget)
+                loaded = load_model(budget, int4=load_int4.value)
                 loaded_budget = budget
             return task(image, prompt, *options, *loaded)
         except torch.cuda.OutOfMemoryError:
@@ -181,6 +181,13 @@ def create_app():
             queue=False,
             api_visibility="private",
         )
+        with gr.Row():
+            load_int4 = gr.Checkbox(
+                label="Load model weights in 4-bit precision",
+                value=True,
+                interactive=True,
+                info="Reduces GPU memory usage and speeds up inference.",
+            )
         gr.Markdown("Both tabs use these settings. Changes reload the model on the next run.")
 
         with gr.Tab("Segmentation"):

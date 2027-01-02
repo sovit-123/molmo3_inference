@@ -48,35 +48,70 @@ def gpu_memory_bytes():
     return torch.cuda.get_device_properties(0).total_memory
 
 
-def load_model(gpu_memory_gib: float | None = DEFAULT_GPU_GIB):
-    """Load BF16 weights with a GPU budget, or put all weights on GPU 0 for None."""
-    capacity = gpu_memory_bytes()
-    if gpu_memory_gib is None:
-        if capacity < BF16_WEIGHT_BYTES:
-            raise ValueError(
-                f"GPU 0 has {capacity / 2**30:.1f} GiB. The BF16 weights alone need "
-                f"{BF16_WEIGHT_BYTES / 2**30:.1f} GiB. Use CPU offload instead."
-            )
-        placement = {"device_map": {"": 0}}
-    else:
-        if not 0 < gpu_memory_gib <= capacity / 2**30:
-            raise ValueError("GPU budget must be positive and fit in GPU 0's memory.")
-        placement = {
-            "device_map": "auto",
-            "max_memory": {0: int(gpu_memory_gib * 2**30), "cpu": "12GiB"},
-        }
+def load_model(gpu_memory_gib: float | None = DEFAULT_GPU_GIB, int4: bool = False):
+    """Load BF16 weights with a GPU budget, or put all weights on GPU 0 for None.
+       If int4 is True, load the model in 4-bit precision (experimental).
+    """
+    if int4:
+        from transformers import BitsAndBytesConfig
+        bnb_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_quant_type="nf4",
+            llm_int8_skip_modules=[
+                "model.vision_tower",
+                "model.patch_position_embedding",
+                "model.multi_modal_projector",
+                "model.grounding_subpatch_proj",
+                "model.grounding_embed",
+                "model.grounding",
+                "model.grounding_point_decoder",
+                "model.grounding_mask_decoder",
+                "lm_head",
+            ],
+        )
+        placement = {"device_map": {"": 0}, "quantization_config": bnb_config}
 
-    processor = AutoProcessor.from_pretrained(
-        MODEL_ID, trust_remote_code=True, revision=MODEL_REVISION
-    )
-    model = AutoModelForImageTextToText.from_pretrained(
-        MODEL_ID,
-        trust_remote_code=True,
-        dtype=torch.bfloat16,
-        revision=MODEL_REVISION,
-        **placement,
-    ).eval()
-    return processor, model
+        model = AutoModelForImageTextToText.from_pretrained(
+            MODEL_ID,
+            trust_remote_code=True,
+            revision=MODEL_REVISION,
+            dtype=torch.bfloat16,
+            **placement,
+        ).eval()
+        processor = AutoProcessor.from_pretrained(
+            MODEL_ID, trust_remote_code=True, revision=MODEL_REVISION
+        )
+        return processor, model
+    else:
+        capacity = gpu_memory_bytes()
+        if gpu_memory_gib is None:
+            if capacity < BF16_WEIGHT_BYTES:
+                raise ValueError(
+                    f"GPU 0 has {capacity / 2**30:.1f} GiB. The BF16 weights alone need "
+                    f"{BF16_WEIGHT_BYTES / 2**30:.1f} GiB. Use CPU offload instead."
+                )
+            placement = {"device_map": {"": 0}}
+        else:
+            if not 0 < gpu_memory_gib <= capacity / 2**30:
+                raise ValueError("GPU budget must be positive and fit in GPU 0's memory.")
+            placement = {
+                "device_map": "auto",
+                "max_memory": {0: int(gpu_memory_gib * 2**30), "cpu": "12GiB"},
+            }
+
+        processor = AutoProcessor.from_pretrained(
+            MODEL_ID, trust_remote_code=True, revision=MODEL_REVISION
+        )
+        model = AutoModelForImageTextToText.from_pretrained(
+            MODEL_ID,
+            trust_remote_code=True,
+            dtype=torch.bfloat16,
+            revision=MODEL_REVISION,
+            **placement,
+        ).eval()
+        return processor, model
 
 
 def generate(
